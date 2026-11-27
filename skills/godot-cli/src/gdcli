@@ -1,0 +1,859 @@
+#!/usr/bin/env python3
+"""gdcli: drive Godot from the command line, for agents.
+
+Every command prints one JSON object on stdout. Exit code 0 means ok.
+Standard library only.
+"""
+import argparse
+import base64
+import glob
+import gzip
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "0.1.0"
+SRC = Path(__file__).resolve().parent
+HOME = Path(os.environ.get("GDCLI_HOME", Path.home() / ".local/share/gdcli"))
+HARNESS_RES = "res://addons/gdcli/harness.gd"
+AUTOLOAD_LINE = 'GdcliHarness="*%s"' % HARNESS_RES
+MIB = 1024 * 1024
+ARTIFACT_FILE_LIMIT = 20 * MIB
+ARTIFACT_TOTAL_LIMIT = 64 * MIB
+CHUNK = int(float(os.environ.get("GDCLI_CHUNK_MIB", "12")) * MIB)  # raw bytes per embedded chunk; ~16 MiB once base64 encoded
+
+
+class Fail(Exception):
+    def __init__(self, msg, **extra):
+        super().__init__(msg)
+        self.extra = extra
+
+
+def fmt(o, lvl=0):
+    """JSON with small values kept on one line, so output stays short to read."""
+    flat = json.dumps(o)
+    if not isinstance(o, (dict, list)) or len(flat) <= 110 or not o:
+        return flat
+    pad, end = " " * (lvl + 1), " " * lvl
+    if isinstance(o, dict):
+        return "{\n" + ",\n".join(pad + json.dumps(k) + ": " + fmt(v, lvl + 1) for k, v in o.items()) + "\n" + end + "}"
+    return "[\n" + ",\n".join(pad + fmt(v, lvl + 1) for v in o) + "\n" + end + "]"
+
+
+def emit(obj, code=0):
+    print(fmt(obj))
+    sys.exit(code)
+
+
+# ---------------------------------------------------------------- environment
+
+def godot_bin():
+    for c in (os.environ.get("GODOT"), str(HOME / "godot"), shutil.which("godot")):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    raise Fail("Godot not found", hint="run install/install.sh from the godot-cli skill")
+
+
+def godot_version():
+    out = subprocess.run([godot_bin(), "--headless", "--version"], capture_output=True, text=True).stdout.strip()
+    return out.splitlines()[-1] if out else ""
+
+
+def templates_dir():
+    v = godot_version().split(".")
+    # "4.7.stable.official.hash" -> "4.7.stable"; "4.6.1.stable..." -> "4.6.1.stable"
+    for i, part in enumerate(v):
+        if not part.isdigit():
+            return Path.home() / ".local/share/godot/export_templates" / ".".join(v[: i + 1])
+    return Path.home() / ".local/share/godot/export_templates" / ".".join(v[:3])
+
+
+def android_sdk():
+    for c in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"), "/usr/lib/android-sdk"):
+        if c and os.path.isdir(os.path.join(c, "build-tools")):
+            return c
+    return None
+
+
+def java_home():
+    if os.environ.get("JAVA_HOME"):
+        return os.environ["JAVA_HOME"]
+    j = shutil.which("java")
+    return str(Path(j).resolve().parent.parent) if j else None
+
+
+def keystore():
+    return os.environ.get("GDCLI_KEYSTORE", str(HOME / "debug.keystore"))
+
+
+def has_playwright():
+    try:
+        import playwright  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def chrome_bin():
+    for n in ("google-chrome", "chromium", "chromium-browser"):
+        if shutil.which(n):
+            return shutil.which(n)
+    return None
+
+
+# -------------------------------------------------------------------- project
+
+def project_dir(p):
+    d = Path(p or ".").resolve()
+    if not (d / "project.godot").is_file():
+        raise Fail("no project.godot in %s" % d, hint="pass the project folder, or create one with: gdcli new DIR")
+    return d
+
+
+def viewport_size(proj):
+    text = (proj / "project.godot").read_text()
+    w = re.search(r"^window/size/viewport_width=(\d+)", text, re.M)
+    h = re.search(r"^window/size/viewport_height=(\d+)", text, re.M)
+    return (int(w.group(1)) if w else 1152, int(h.group(1)) if h else 648)
+
+
+def ensure_harness(proj):
+    """Install or refresh the harness and its autoload. Returns True if project.godot changed."""
+    dst = proj / "addons/gdcli/harness.gd"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src = (SRC / "harness.gd").read_text()
+    if not dst.exists() or dst.read_text() != src:
+        dst.write_text(src)
+    work = proj / ".gdcli"
+    work.mkdir(exist_ok=True)
+    (work / ".gdignore").touch()
+    pg = proj / "project.godot"
+    text = pg.read_text()
+    if "GdcliHarness=" in text:
+        return False
+    if re.search(r"^\[autoload\]\s*$", text, re.M):
+        text = re.sub(r"^\[autoload\]\s*$", "[autoload]\n\n" + AUTOLOAD_LINE, text, count=1, flags=re.M)
+    else:
+        text = text.rstrip("\n") + "\n\n[autoload]\n\n" + AUTOLOAD_LINE + "\n"
+    pg.write_text(text)
+    return True
+
+
+PRESET_WEB = '''[preset.{i}]
+
+name="Web"
+platform="Web"
+runnable=true
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+export_path=""
+
+[preset.{i}.options]
+
+variant/thread_support=false
+html/canvas_resize_policy=2
+progressive_web_app/enabled=false
+vram_texture_compression/for_desktop=true
+vram_texture_compression/for_mobile=true
+'''
+
+PRESET_ANDROID = '''[preset.{i}]
+
+name="Android"
+platform="Android"
+runnable=true
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+export_path=""
+
+[preset.{i}.options]
+
+gradle_build/use_gradle_build=false
+architectures/arm64-v8a=true
+architectures/armeabi-v7a=false
+package/unique_name="{pkg}"
+package/name="{label}"
+package/signed=true
+'''
+
+
+def project_name(proj):
+    m = re.search(r'^config/name="(.*)"', (proj / "project.godot").read_text(), re.M)
+    return m.group(1) if m else proj.name
+
+
+def ensure_presets(proj):
+    f = proj / "export_presets.cfg"
+    text = f.read_text() if f.exists() else ""
+    names = re.findall(r'^name="(.*)"', text, re.M)
+    idx = [int(x) for x in re.findall(r"^\[preset\.(\d+)\]", text, re.M)]
+    nxt = max(idx) + 1 if idx else 0
+    added = []
+    label = project_name(proj)
+    pkg = "com.example." + (re.sub(r"[^a-z0-9]", "", label.lower()) or "game")
+    for name, tmpl in (("Web", PRESET_WEB), ("Android", PRESET_ANDROID)):
+        if name not in names:
+            text = (text.rstrip("\n") + "\n\n" if text else "") + tmpl.format(i=nxt, pkg=pkg, label=label)
+            nxt += 1
+            added.append(name)
+    if added:
+        f.write_text(text)
+    return added
+
+
+# ------------------------------------------------------------- running Godot
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+HEAD = re.compile(r"^(USER )?(SCRIPT )?(ERROR|WARNING): ?(.*)$")
+NOISE_WARN = ("V-Sync",)
+NOISE_ERR = ("cannot connect to daemon", "No project icon specified")
+NOISE_LOG = re.compile(r"^(Godot Engine v|OpenGL API|Vulkan|\[\s*\d+% \]|\[ DONE \]|Picked up JAVA_TOOL_OPTIONS|ADDING: |Could not find version of build tools|Signing binary using|/.*apksigner sign|Signed$|cannot connect to daemon)")
+
+
+def parse_log(text):
+    errors, warnings, log = [], [], []
+    lines = [ANSI.sub("", l).rstrip() for l in text.splitlines()]
+    i = 0
+    while i < len(lines):
+        m = HEAD.match(lines[i].strip())
+        if not m:
+            s = lines[i].strip()
+            if s and not NOISE_LOG.match(s):
+                log.append(s)
+            i += 1
+            continue
+        entry = {"message": m.group(4)}
+        if m.group(2):
+            entry["script"] = True
+        j = i + 1
+        while j < len(lines) and lines[j][:1] in (" ", "\t") and lines[j].strip():
+            s = lines[j].strip()
+            if s.startswith("at:"):
+                entry["at"] = s[3:].strip()
+            elif not s.startswith("GDScript backtrace"):
+                entry.setdefault("trace", []).append(s)
+            j += 1
+        i = j
+        bucket = errors if m.group(3) == "ERROR" else warnings
+        noise = NOISE_ERR if m.group(3) == "ERROR" else NOISE_WARN
+        if any(n in entry["message"] for n in noise):
+            continue
+        if entry not in bucket:
+            bucket.append(entry)
+    return errors, warnings, log
+
+
+def run_godot(args, proj, env=None, timeout=300, render=False, size=None):
+    cmd = [godot_bin(), "--path", str(proj)] + args
+    if render:
+        if not shutil.which("xvfb-run"):
+            raise Fail("xvfb-run not found; screenshots need a virtual display", hint="run install/install.sh")
+        w, h = size or (1280, 720)
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 %dx%dx24" % (w, h)] + cmd
+    e = dict(os.environ)
+    e.update(env or {})
+    t0 = time.time()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=e, errors="replace")
+        out, code, timed_out = p.stdout + "\n" + p.stderr, p.returncode, False
+    except subprocess.TimeoutExpired as ex:
+        def s(b):
+            return b.decode(errors="replace") if isinstance(b, bytes) else (b or "")
+        out, code, timed_out = s(ex.stdout) + "\n" + s(ex.stderr), -1, True
+    return {"out": out, "code": code, "timed_out": timed_out, "seconds": round(time.time() - t0, 2)}
+
+
+def do_import(proj, timeout=600):
+    r = run_godot(["--headless", "--import"], proj, timeout=timeout)
+    errors, warnings, _ = parse_log(r["out"])
+    return errors, warnings
+
+
+# ------------------------------------------------------------------- commands
+
+def cmd_doctor(a):
+    t = templates_dir()
+    info = {
+        "gdcli": VERSION,
+        "godot": godot_version(),
+        "godot_path": godot_bin(),
+        "templates": {
+            "web": (t / "web_nothreads_release.zip").is_file(),
+            "android": (t / "android_debug.apk").is_file(),
+            "dir": str(t),
+        },
+        "xvfb": bool(shutil.which("xvfb-run")),
+        "android_sdk": android_sdk(),
+        "java_home": java_home(),
+        "keystore": os.path.isfile(keystore()),
+        "webtest": bool(chrome_bin() and has_playwright()),
+    }
+    info["can"] = {
+        "run": True,
+        "screenshot": info["xvfb"],
+        "export_web": info["templates"]["web"],
+        "export_apk": bool(info["templates"]["android"] and info["android_sdk"] and info["java_home"] and info["keystore"]),
+        "webtest": info["webtest"],
+    }
+    info["ok"] = True
+    emit(info)
+
+
+MAIN_2D = '''[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1")
+
+[node name="Label" type="Label" parent="."]
+offset_left = 24.0
+offset_top = 24.0
+text = "Hello"
+theme_override_font_sizes/font_size = 40
+'''
+
+MAIN_3D = '''[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Camera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.94, 0.34, 0, -0.34, 0.94, 0, 3, 7)
+
+[node name="Light" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.7, -0.5, 0.5, 0, 0.7, 0.7, -0.7, -0.5, 0.5, 0, 3, 0)
+
+[node name="Box" type="CSGBox3D" parent="."]
+'''
+
+MAIN_GD = '''extends {base}
+
+
+func _ready() -> void:
+	pass
+
+
+func _process(delta: float) -> void:
+	pass
+
+
+# Optional: anything returned here shows up under this node in `gdcli run` state dumps.
+func gdcli_state() -> Dictionary:
+	return {{}}
+'''
+
+
+def cmd_new(a):
+    d = Path(a.dir).resolve()
+    if (d / "project.godot").exists():
+        raise Fail("%s already has a project.godot" % d)
+    d.mkdir(parents=True, exist_ok=True)
+    w, h = [int(x) for x in a.size.lower().split("x")]
+    name = a.name or d.name
+    lines = [
+        "config_version=5", "",
+        "[application]", "",
+        'config/name="%s"' % name,
+        'run/main_scene="res://main.tscn"', "",
+        "[autoload]", "",
+        AUTOLOAD_LINE, "",
+        "[display]", "",
+        "window/size/viewport_width=%d" % w,
+        "window/size/viewport_height=%d" % h,
+        'window/stretch/mode="canvas_items"',
+        'window/stretch/aspect="expand"',
+    ]
+    if h > w:
+        lines.append("window/handheld/orientation=1")
+    lines += [
+        "", "[rendering]", "",
+        'renderer/rendering_method="gl_compatibility"',
+        'renderer/rendering_method.mobile="gl_compatibility"',
+        "textures/vram_compression/import_etc2_astc=true", "",
+    ]
+    (d / "project.godot").write_text("\n".join(lines))
+    (d / "main.tscn").write_text(MAIN_3D if a.kind == "3d" else MAIN_2D)
+    (d / "main.gd").write_text(MAIN_GD.format(base="Node3D" if a.kind == "3d" else "Node2D"))
+    (d / ".gitignore").write_text(".godot/\n.gdcli/\n")
+    ensure_harness(d)
+    ensure_presets(d)
+    errors, warnings = do_import(d)
+    emit({"ok": not errors, "project": str(d), "kind": a.kind, "size": [w, h], "errors": errors,
+          "files": sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and ".godot" not in p.parts)},
+         0 if not errors else 1)
+
+
+def cmd_init(a):
+    proj = project_dir(a.project)
+    changed = ensure_harness(proj)
+    added = ensure_presets(proj)
+    emit({"ok": True, "project": str(proj), "autoload_added": changed, "presets_added": added})
+
+
+def expand_input(spec):
+    """FRAME:KIND:ARGS[:HOLD] -> list of harness input events."""
+    parts = spec.split(":")
+    if len(parts) < 3:
+        raise Fail("bad --input '%s'" % spec, hint="FRAME:tap:X,Y | FRAME:click:X,Y | FRAME:action:NAME[:HOLD] | FRAME:key:NAME[:HOLD] | FRAME:swipe:X1,Y1,X2,Y2[:FRAMES]")
+    f, kind, arg = int(parts[0]), parts[1], parts[2]
+    hold = int(parts[3]) if len(parts) > 3 else None
+    nums = lambda s: [float(x) for x in s.split(",")]
+    if kind == "tap":
+        x, y = nums(arg)
+        return [{"frame": f, "type": "touch", "x": x, "y": y, "pressed": True},
+                {"frame": f + (hold or 2), "type": "touch", "x": x, "y": y, "pressed": False}]
+    if kind == "click":
+        x, y = nums(arg)
+        return [{"frame": f, "type": "mouse_button", "x": x, "y": y, "pressed": True},
+                {"frame": f + (hold or 2), "type": "mouse_button", "x": x, "y": y, "pressed": False}]
+    if kind == "action":
+        return [{"frame": f, "type": "action", "name": arg, "pressed": True},
+                {"frame": f + (hold or 1), "type": "action", "name": arg, "pressed": False}]
+    if kind == "key":
+        return [{"frame": f, "type": "key", "key": arg, "pressed": True},
+                {"frame": f + (hold or 1), "type": "key", "key": arg, "pressed": False}]
+    if kind == "swipe":
+        x1, y1, x2, y2 = nums(arg)
+        n = max(2, hold or 10)
+        ev = [{"frame": f, "type": "touch", "x": x1, "y": y1, "pressed": True}]
+        px, py = x1, y1
+        for i in range(1, n + 1):
+            x, y = x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n
+            ev.append({"frame": f + i, "type": "drag", "x": x, "y": y, "dx": x - px, "dy": y - py})
+            px, py = x, y
+        ev.append({"frame": f + n + 1, "type": "touch", "x": x2, "y": y2, "pressed": False})
+        return ev
+    raise Fail("unknown input kind '%s'" % kind)
+
+
+def build_plan(a, work):
+    plan = {}
+    if a.plan:
+        plan = json.loads(Path(a.plan).read_text())
+    plan.setdefault("frames", a.frames)
+    if a.frames_set:
+        plan["frames"] = a.frames
+    plan["seed"] = a.seed if a.seed is not None else plan.get("seed", 0)
+    inputs = list(plan.get("inputs", []))
+    for spec in a.input or []:
+        inputs += expand_input(spec)
+    plan["inputs"] = inputs
+    shots = list(plan.get("shots", []))
+    for s in a.shot or []:
+        fr, _, path = s.partition(":")
+        fr = plan["frames"] if fr in ("last", "") else int(fr)
+        shots.append({"frame": fr, "path": path})
+    for s in shots:
+        s["path"] = str(Path(s.get("path") or (work / ("shot_%04d.png" % int(s["frame"])))).resolve())
+        Path(s["path"]).parent.mkdir(parents=True, exist_ok=True)
+    plan["shots"] = shots
+    sf = set(int(x) for x in plan.get("state_frames", []))
+    for tok in (a.state or "last").split(","):
+        tok = tok.strip()
+        if tok == "last":
+            sf.add(plan["frames"])
+        elif tok == "none":
+            sf.clear()
+        elif tok.startswith("every:"):
+            plan["state_every"] = int(tok[6:])
+        elif tok:
+            sf.add(int(tok))
+    plan["state_frames"] = sorted(sf)
+    probes = dict(plan.get("probes", {}))
+    for p in a.probe or []:
+        k, _, v = p.partition("=")
+        probes[k.strip()] = v.strip()
+    plan["probes"] = probes
+    plan["max_nodes"] = a.max_nodes
+    last = max([plan["frames"]] + [e["frame"] for e in inputs] + [s["frame"] for s in shots])
+    if last > plan["frames"]:
+        plan["frames"] = last
+    return plan
+
+
+def cmd_run(a):
+    proj = project_dir(a.project)
+    initialized = ensure_harness(proj)
+    work = Path(a.out).resolve() if a.out else proj / ".gdcli"
+    work.mkdir(parents=True, exist_ok=True)
+    plan = build_plan(a, work)
+    result_file = work / "result.json"
+    plan["out"] = str(result_file)
+    if result_file.exists():
+        result_file.unlink()
+    plan_file = work / "plan.json"
+    plan_file.write_text(json.dumps(plan))
+
+    imp_errors = []
+    if not a.no_import:
+        imp_errors, _ = do_import(proj)
+
+    render = bool(plan["shots"]) or a.render
+    size = viewport_size(proj)
+    args = ["--fixed-fps", str(a.fps), "--audio-driver", "Dummy", "--resolution", "%dx%d" % size]
+    args += ["--rendering-driver", "opengl3"] if render else ["--headless"]
+    if a.scene:
+        args.append(a.scene)
+    r = run_godot(args, proj, env={"GDCLI_PLAN": str(plan_file)}, timeout=a.timeout, render=render, size=size)
+    errors, warnings, log = parse_log(r["out"])
+    res = json.loads(result_file.read_text()) if result_file.exists() else None
+    out = {
+        "ok": bool(res) and not errors and not r["timed_out"] and not (res or {}).get("harness_errors"),
+        "frames": (res or {}).get("frames", 0),
+        "mode": "rendered" if render else "headless",
+        "seconds": r["seconds"],
+        "errors": errors,
+        "warnings": warnings,
+        "shots": (res or {}).get("shots", []),
+        "states": (res or {}).get("states", []),
+        "log": log[-a.log_lines:] if a.log_lines else [],
+    }
+    if imp_errors:
+        out["import_errors"] = imp_errors
+    if initialized:
+        out["initialized_harness"] = True
+    if res and res.get("harness_errors"):
+        out["harness_errors"] = res["harness_errors"]
+    if r["timed_out"]:
+        out["timed_out"] = True
+        out["hint"] = "the game did not reach frame %d within %ds; raise --timeout or lower --frames" % (plan["frames"], a.timeout)
+    elif res is None:
+        out["hint"] = "the game exited before the harness finished (exit code %s); see errors" % r["code"]
+    emit(out, 0 if out["ok"] else 1)
+
+
+def cmd_check(a):
+    proj = project_dir(a.project)
+    ensure_harness(proj)
+    work = proj / ".gdcli"
+    imp_errors, imp_warn = do_import(proj)
+    result_file = work / "check_result.json"
+    if result_file.exists():
+        result_file.unlink()
+    plan_file = work / "check_plan.json"
+    plan_file.write_text(json.dumps({"frames": a.frames, "out": str(result_file), "state_frames": []}))
+    r = run_godot(["--headless", "--fixed-fps", "60", "--audio-driver", "Dummy"], proj,
+                  env={"GDCLI_PLAN": str(plan_file)}, timeout=a.timeout)
+    errors, warnings, log = parse_log(r["out"])
+    for e in imp_errors:
+        if e not in errors:
+            errors.append(e)
+    ran = result_file.exists()
+    out = {"ok": ran and not errors, "ran_frames": a.frames if ran else 0, "errors": errors,
+           "warnings": warnings + [w for w in imp_warn if w not in warnings]}
+    if not ran:
+        out["hint"] = "the project failed to start or run %d frames" % a.frames
+    emit(out, 0 if out["ok"] else 1)
+
+
+SHIM = '''<script>
+/* gdcli: serve the engine and game data from the embedded chunks. */
+(function(){const of=window.fetch.bind(window);
+function bytes(b){if(Uint8Array.fromBase64)return Uint8Array.fromBase64(b);const s=atob(b),n=s.length,a=new Uint8Array(n);for(let i=0;i<n;i++)a[i]=s.charCodeAt(i);return a;}
+window.fetch=function(input,init){const u=typeof input==='string'?input:(input&&input.url)||'';
+const name=u.split('?')[0].split('/').pop();const parts=window.__GD&&window.__GD[name];
+if(parts){const blob=new Blob(parts.map(bytes));delete window.__GD[name];
+const type=name.endsWith('.wasm')?'application/wasm':'application/octet-stream';
+return Promise.resolve(new Response(blob.stream().pipeThrough(new DecompressionStream('gzip')),{status:200,headers:{'Content-Type':type}}));}
+return of(input,init);};})();
+</script>
+'''
+SERVABLE = {".html", ".js", ".css", ".json", ".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".ico", ".txt"}
+
+
+def pack_web(raw, out):
+    """Turn a Godot web export into files an artifact host will serve.
+
+    Artifact hosts cap file size and refuse .wasm/.pck, so the engine and the
+    game data are gzipped, base64 encoded into .js chunk files, and handed back
+    to Godot's loader through a small fetch() shim.
+    """
+    html = (raw / "index.html").read_text()
+    marker = '<script src="index.js"></script>'
+    if marker not in html:
+        raise Fail("unexpected index.html layout; cannot pack", hint="use --raw and host the files on a normal web server")
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("*"):
+        if old.is_file():
+            old.unlink()
+    tags, n = [], 0
+    for f in sorted(raw.iterdir()):
+        if f.suffix in (".wasm", ".pck"):
+            data = gzip.compress(f.read_bytes(), 6)
+            for off in range(0, len(data), CHUNK):
+                name = "gd_data_%d.js" % n
+                b64 = base64.b64encode(data[off:off + CHUNK]).decode()
+                (out / name).write_text('(window.__GD=window.__GD||{});(window.__GD["%s"]=window.__GD["%s"]||[]).push("%s");\n' % (f.name, f.name, b64))
+                tags.append('<script src="%s"></script>' % name)
+                n += 1
+        elif f.name != "index.html" and f.suffix in SERVABLE:
+            shutil.copy2(f, out / f.name)
+    html = html.replace(marker, "\n".join(tags) + "\n" + SHIM + marker)
+    (out / "index.html").write_text(html)
+
+
+def editor_settings_android():
+    """Point Godot's editor settings at the Android SDK and Java."""
+    sdk, jh = android_sdk(), java_home()
+    if not sdk or not jh:
+        raise Fail("Android SDK or Java not found", hint="run install/install.sh (without --no-android)")
+    files = sorted(glob.glob(str(Path.home() / ".config/godot/editor_settings-*.tres")))
+    if not files:
+        raise Fail("Godot editor settings not found; run any gdcli command on a project first")
+    for path in files:
+        text = Path(path).read_text()
+        for key, val in (("export/android/android_sdk_path", sdk), ("export/android/java_sdk_path", jh)):
+            line = '%s = "%s"' % (key, val)
+            if re.search(r"^%s = .*$" % re.escape(key), text, re.M):
+                text = re.sub(r"^%s = .*$" % re.escape(key), line, text, flags=re.M)
+            elif "[resource]" in text:
+                text = text.replace("[resource]", "[resource]\n" + line, 1)
+        Path(path).write_text(text)
+
+
+def cmd_export(a):
+    proj = project_dir(a.project)
+    ensure_harness(proj)
+    presets_added = ensure_presets(proj)
+    t = templates_dir()
+    imp_errors, _ = do_import(proj)
+    mode = "--export-debug" if a.debug or a.target == "apk" else "--export-release"
+
+    if a.target == "web":
+        need = t / ("web_nothreads_debug.zip" if a.debug else "web_nothreads_release.zip")
+        if not need.is_file():
+            raise Fail("web export template missing: %s" % need, hint="run install/install.sh")
+        out = Path(a.out).resolve() if a.out else proj / ".gdcli/web"
+        with tempfile.TemporaryDirectory() as td:
+            raw = Path(td) / "raw"
+            raw.mkdir()
+            r = run_godot(["--headless", mode, "Web", str(raw / "index.html")], proj, timeout=a.timeout)
+            errors, warnings, _ = parse_log(r["out"])
+            if not (raw / "index.wasm").is_file():
+                emit({"ok": False, "errors": errors or imp_errors, "hint": "export produced no output"}, 1)
+            if a.raw:
+                if out.exists():
+                    shutil.rmtree(out)
+                shutil.copytree(raw, out)
+            else:
+                pack_web(raw, out)
+        files = sorted(p for p in out.iterdir() if p.is_file())
+        sizes = {p.name: p.stat().st_size for p in files}
+        total = sum(sizes.values())
+        notes = []
+        if not a.raw:
+            if total > ARTIFACT_TOTAL_LIMIT:
+                notes.append("total %.1f MiB exceeds the 64 MiB artifact limit; shrink assets" % (total / MIB))
+            big = [n for n, s in sizes.items() if s > ARTIFACT_FILE_LIMIT]
+            if big:
+                notes.append("files over 20 MiB: %s" % ", ".join(big))
+        emit({"ok": True, "target": "web", "packed_for_artifact": not a.raw, "dir": str(out),
+              "total_mib": round(total / MIB, 2), "errors": errors, "notes": notes,
+              "presets_added": presets_added,
+              "publish": [{"as": p.name, "path": str(p)} for p in files]})
+
+    if a.target == "apk":
+        if not (t / "android_debug.apk").is_file():
+            raise Fail("android export template missing in %s" % t, hint="run install/install.sh (without --no-android)")
+        if not os.path.isfile(keystore()):
+            raise Fail("debug keystore missing: %s" % keystore(), hint="run install/install.sh")
+        editor_settings_android()
+        out = Path(a.out).resolve() if a.out else proj / ".gdcli" / (re.sub(r"[^A-Za-z0-9_-]+", "-", project_name(proj)).strip("-").lower() + ".apk")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if out.exists():
+            out.unlink()
+        env = {"GODOT_ANDROID_KEYSTORE_DEBUG_PATH": keystore(),
+               "GODOT_ANDROID_KEYSTORE_DEBUG_USER": "androiddebugkey",
+               "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD": "android"}
+        r = run_godot(["--headless", "--export-debug", "Android", str(out)], proj, env=env, timeout=a.timeout)
+        errors, warnings, _ = parse_log(r["out"])
+        ok = out.is_file()
+        res = {"ok": ok, "target": "apk", "path": str(out) if ok else None, "errors": errors,
+               "presets_added": presets_added, "signing": "debug key (sideload only)"}
+        if ok:
+            res["size_mib"] = round(out.stat().st_size / MIB, 2)
+            if shutil.which("apksigner"):
+                v = subprocess.run(["apksigner", "verify", str(out)], capture_output=True, text=True)
+                res["signature_verified"] = v.returncode == 0
+            idsig = Path(str(out) + ".idsig")
+            if idsig.exists():
+                idsig.unlink()
+        emit(res, 0 if ok else 1)
+
+
+WEBTEST = r'''
+import json, sys
+from playwright.sync_api import sync_playwright
+url, shot, wait, taps, w, h, chrome = sys.argv[1], sys.argv[2], float(sys.argv[3]), json.loads(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
+logs, errs = [], []
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=chrome, args=["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
+    pg = b.new_page(viewport={"width": w, "height": h})
+    pg.on("console", lambda m: logs.append(m.text[:300]) if "GL Driver Message" not in m.text else None)
+    pg.on("pageerror", lambda e: errs.append(str(e)[:500]))
+    pg.goto(url)
+    pg.wait_for_timeout(int(wait * 1000))
+    for x, y in taps:
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(400)
+    pg.screenshot(path=shot)
+    b.close()
+print(json.dumps({"logs": logs[-20:], "page_errors": errs}))
+'''
+
+
+def cmd_webtest(a):
+    d = Path(a.dir).resolve()
+    if not (d / "index.html").is_file():
+        raise Fail("no index.html in %s" % d)
+    chrome = chrome_bin()
+    if not chrome or not has_playwright():
+        raise Fail("webtest needs Chrome and the playwright Python package", hint="pip install playwright; a Chrome or Chromium binary must be on PATH")
+    import http.server
+    import socketserver
+    import threading
+    handler = lambda *x, **k: http.server.SimpleHTTPRequestHandler(*x, directory=str(d), **k)
+    http.server.SimpleHTTPRequestHandler.log_message = lambda *x: None
+    srv = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    shot = str(Path(a.shot).resolve()) if a.shot else str(d.parent / "webtest.png")
+    w, h = [int(x) for x in a.size.lower().split("x")]
+    taps = [[float(v) for v in t.split(",")] for t in (a.tap or [])]
+    p = subprocess.run([sys.executable, "-c", WEBTEST, "http://127.0.0.1:%d/index.html" % srv.server_address[1],
+                        shot, str(a.wait), json.dumps(taps), str(w), str(h), chrome],
+                       capture_output=True, text=True, timeout=a.wait + 120)
+    srv.shutdown()
+    try:
+        res = json.loads(p.stdout.strip().splitlines()[-1])
+    except Exception:
+        raise Fail("browser test crashed", stderr=p.stderr[-800:])
+    started = any("Godot Engine" in l for l in res["logs"])
+    ok = started and not res["page_errors"]
+    emit({"ok": ok, "engine_started": started, "page_errors": res["page_errors"], "shot": shot, "logs": res["logs"]}, 0 if ok else 1)
+
+
+def cmd_docs(a):
+    """Dump Godot's own class reference once, then answer API questions from it."""
+    import xml.etree.ElementTree as ET
+    root = HOME / "docs"
+    if not list(root.glob("doc/classes/*.xml")):
+        root.mkdir(parents=True, exist_ok=True)
+        subprocess.run([godot_bin(), "--headless", "--doctool", str(root)], capture_output=True, timeout=300)
+    files = {f.stem: f for f in root.rglob("*.xml")}
+    if not files:
+        raise Fail("could not generate the class reference")
+    if not a.cls:
+        emit({"ok": True, "classes": len(files), "dir": str(root), "hint": "gdcli docs CLASS, or grep the XML files"})
+    match = files.get(a.cls) or next((f for n, f in files.items() if n.lower() == a.cls.lower()), None)
+    if not match:
+        near = sorted(n for n in files if a.cls.lower() in n.lower())[:30]
+        raise Fail("no class named %s" % a.cls, similar=near)
+    c = ET.parse(match).getroot()
+    text = lambda e: " ".join((e.text or "").split()) if e is not None else ""
+
+    def sig(m):
+        ret = m.find("return")
+        args = ", ".join("%s: %s%s" % (p.get("name"), p.get("type"), " = " + p.get("default") if p.get("default") else "")
+                         for p in sorted(m.findall("param"), key=lambda p: int(p.get("index", 0))))
+        return "%s(%s) -> %s" % (m.get("name"), args, ret.get("type") if ret is not None else "void")
+
+    out = {"ok": True, "class": c.get("name"), "inherits": c.get("inherits"), "brief": text(c.find("brief_description")),
+           "properties": ["%s: %s%s" % (m.get("name"), m.get("type"), " = " + m.get("default") if m.get("default") else "") for m in c.findall("members/member")],
+           "methods": [sig(m) for m in c.findall("methods/method")],
+           "signals": [sig(m).rsplit(" -> ", 1)[0] for m in c.findall("signals/signal")],
+           "constants": [m.get("name") for m in c.findall("constants/constant")][:80],
+           "xml": str(match)}
+    if a.member:
+        for kind in ("methods/method", "members/member", "signals/signal", "constants/constant"):
+            for m in c.findall(kind):
+                if m.get("name") == a.member:
+                    emit({"ok": True, "class": c.get("name"), "member": sig(m) if kind != "members/member" and kind != "constants/constant" else m.get("name"),
+                          "type": m.get("type"), "default": m.get("default"), "value": m.get("value"),
+                          "description": text(m.find("description")) or text(m)})
+        raise Fail("%s has no member %s (inherited members live on %s)" % (c.get("name"), a.member, c.get("inherits")))
+    emit(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="gdcli", description="Drive Godot from the command line. Every command prints JSON.")
+    ap.add_argument("--version", action="version", version=VERSION)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("doctor", help="report what is installed and which commands can work")
+
+    p = sub.add_parser("new", help="create a project wired up for gdcli")
+    p.add_argument("dir")
+    p.add_argument("--name")
+    p.add_argument("--kind", choices=["2d", "3d"], default="2d")
+    p.add_argument("--size", default="720x1280", help="viewport WxH (default portrait phone)")
+
+    p = sub.add_parser("init", help="add the harness and export presets to an existing project")
+    p.add_argument("project", nargs="?")
+
+    p = sub.add_parser("check", help="import assets and run a few frames headless; report script and load errors")
+    p.add_argument("project", nargs="?")
+    p.add_argument("--frames", type=int, default=3)
+    p.add_argument("--timeout", type=int, default=180)
+
+    p = sub.add_parser("run", help="run the game for N frames with scripted input; dump state and screenshots")
+    p.add_argument("project", nargs="?")
+    p.add_argument("--frames", type=int, default=None)
+    p.add_argument("--fps", type=int, default=60, help="simulated frames per second (fixed timestep)")
+    p.add_argument("--input", action="append", metavar="FRAME:KIND:ARGS[:HOLD]")
+    p.add_argument("--shot", action="append", metavar="FRAME[:PATH]", help="screenshot at a frame ('last' allowed)")
+    p.add_argument("--state", help="frames to dump state at: 'last' (default), 'none', '30,60', 'every:10'")
+    p.add_argument("--probe", action="append", metavar="NAME=EXPR", help="expression evaluated on the current scene at each state frame")
+    p.add_argument("--plan", help="JSON plan file (frames, inputs, shots, state_frames, probes, seed)")
+    p.add_argument("--seed", type=int)
+    p.add_argument("--scene", help="run this scene instead of the main one, e.g. res://levels/2.tscn")
+    p.add_argument("--render", action="store_true", help="use the software renderer even without screenshots")
+    p.add_argument("--out", help="folder for plan, result and screenshots (default PROJECT/.gdcli)")
+    p.add_argument("--max-nodes", type=int, default=400)
+    p.add_argument("--log-lines", type=int, default=40)
+    p.add_argument("--no-import", action="store_true", help="skip the asset import pass (faster when no assets changed)")
+    p.add_argument("--timeout", type=int, default=300)
+
+    p = sub.add_parser("export", help="export a web build (packed for artifacts) or a debug APK")
+    p.add_argument("target", choices=["web", "apk"])
+    p.add_argument("project", nargs="?")
+    p.add_argument("-o", "--out")
+    p.add_argument("--debug", action="store_true", help="web: use the debug template")
+    p.add_argument("--raw", action="store_true", help="web: leave Godot's files untouched (for normal web hosting)")
+    p.add_argument("--timeout", type=int, default=900)
+
+    p = sub.add_parser("webtest", help="load a web build in headless Chrome and screenshot it")
+    p.add_argument("dir")
+    p.add_argument("--shot")
+    p.add_argument("--wait", type=float, default=8.0)
+    p.add_argument("--tap", action="append", metavar="X,Y", help="page coordinates to click after loading")
+    p.add_argument("--size", default="390x760")
+
+    p = sub.add_parser("docs", help="look up a class in Godot's own API reference (matches the installed version)")
+    p.add_argument("cls", nargs="?", metavar="CLASS")
+    p.add_argument("member", nargs="?", help="method, property, signal or constant to describe")
+
+    a = ap.parse_args()
+    if a.cmd == "run":
+        a.frames_set = a.frames is not None
+        if a.frames is None:
+            a.frames = 60
+    try:
+        {"doctor": cmd_doctor, "new": cmd_new, "init": cmd_init, "check": cmd_check, "run": cmd_run,
+         "export": cmd_export, "webtest": cmd_webtest, "docs": cmd_docs}[a.cmd](a)
+    except Fail as f:
+        emit(dict({"ok": False, "error": str(f)}, **f.extra), 2)
+
+
+if __name__ == "__main__":
+    main()

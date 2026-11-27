@@ -5,8 +5,8 @@
     {
       "name": "cca-artifacts-session",
       "source": "./",
-      "description": "Skills from the Claude Artifacts session: build multiplayer artifact apps and package them as reusable artifact types.",
-      "version": "0.1.0"
+      "description": "Skills from the Claude Artifacts session: build multiplayer artifact apps, package them as artifact types, and build Godot games.",
+      "version": "0.2.0"
     }
   ]
 }

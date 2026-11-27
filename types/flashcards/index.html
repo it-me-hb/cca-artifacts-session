@@ -11,37 +11,20 @@
 <link rel="stylesheet" href="artifact-type/css/app.css">
 
 <div class="app">
-  <header class="top">
+  <header class="appbar">
     <div class="head">
       <h1 id="title">Flashcards</h1>
       <p id="topic" class="topic" hidden></p>
     </div>
-    <div class="tools">
-      <div id="deck-pick" class="pick" hidden>
-        <label for="deck-select" class="sr">Deck</label>
-        <select id="deck-select"></select>
-      </div>
-      <button type="button" id="make-open" class="btn" aria-expanded="false" aria-controls="maker" hidden>Make cards from text</button>
-    </div>
+    <button type="button" id="make-open" class="btn new" aria-expanded="false" aria-controls="maker"><span aria-hidden="true">+</span> New deck</button>
   </header>
 
-  <section id="maker" class="maker" aria-labelledby="maker-h" hidden>
-    <h2 id="maker-h" class="maker-h">Make cards from text</h2>
-    <label for="make-text">Paste notes, an article or an agenda</label>
-    <textarea id="make-text" rows="6" maxlength="40000"></textarea>
-    <div class="maker-row">
-      <label for="make-count">Cards</label>
-      <select id="make-count"><option value="5">5</option><option value="10" selected>10</option><option value="15">15</option></select>
-      <span class="grow"></span>
-      <button type="button" id="make-close" class="btn quiet">Cancel</button>
-      <button type="button" id="make-stop" class="btn" hidden>Stop</button>
-      <button type="button" id="make-go" class="btn primary" disabled>Make cards</button>
-    </div>
-    <p class="maker-note">The text you paste is sent to Claude to write the cards. Your new deck is kept in this browser only.</p>
-    <p id="make-status" class="maker-status" role="status"></p>
-  </section>
+  <div id="deck-pick" class="pick" hidden>
+    <label for="deck-select">Deck</label>
+    <select id="deck-select"></select>
+  </div>
 
-  <main>
+  <main class="main">
     <p id="loading" class="empty">Loading the deck…</p>
     <p id="empty" class="empty" hidden></p>
 
@@ -54,18 +37,16 @@
 
       <button type="button" id="card" class="card" data-flipped="0">
         <span class="card-inner">
-          <span class="face face-front"><span class="face-label">Question</span><span id="front-text" class="face-text"></span></span>
+          <span class="face face-front"><span class="face-label">Question</span><span id="front-text" class="face-text"></span><span class="face-tap" aria-hidden="true">Tap to flip</span></span>
           <span class="face face-back"><span class="face-label">Answer</span><span id="back-text" class="face-text"></span></span>
         </span>
       </button>
+      <p class="hint">Swipe right or press → if you got it. Swipe left or press ← to see it again.</p>
 
-      <div class="controls">
+      <div class="actionbar">
         <button type="button" id="again" class="btn big again"><span aria-hidden="true">↺</span> Again</button>
+        <button type="button" id="shuffle-top" class="btn round" aria-label="Shuffle"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"></path><path d="M4 20L21 3"></path><path d="M21 16v5h-5"></path><path d="M15 15l6 6"></path><path d="M4 4l5 5"></path></svg></button>
         <button type="button" id="got" class="btn big got"><span aria-hidden="true">✓</span> Got it</button>
-      </div>
-      <p class="hint">Tap the card to flip it. Swipe right or press → for got it, swipe left or press ← for again.</p>
-      <div class="deck-tools">
-        <button type="button" id="shuffle-top" class="btn quiet">Shuffle</button>
       </div>
     </section>
 
@@ -88,6 +69,42 @@
     </div>
   </main>
 </div>
+
+<div id="sheet-scrim" class="scrim" hidden></div>
+<section id="maker" class="sheet" role="dialog" aria-modal="true" aria-labelledby="maker-h" hidden>
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <h2 id="maker-h" class="sheet-h">New deck</h2>
+    <button type="button" id="make-close" class="btn quiet">Cancel</button>
+  </div>
+
+  <fieldset class="seg">
+    <legend class="sr">What kind of cards?</legend>
+    <input type="radio" name="mode" id="mode-generated" value="generated" checked>
+    <label for="mode-generated"><b>Test me</b><span>Claude writes questions</span></label>
+    <input type="radio" name="mode" id="mode-verbatim" value="verbatim">
+    <label for="mode-verbatim"><b>Word for word</b><span>Learn a speech in order</span></label>
+  </fieldset>
+  <p id="gen-off" class="sheet-note" hidden>Test me needs Claude, which isn't available here. Word for word still works.</p>
+
+  <div class="src-head">
+    <label for="make-text">Your text</label>
+    <label class="btn file" for="make-file">Upload a file<input type="file" id="make-file" class="file-in" accept=".txt,.md,.markdown,.csv,.tsv,.json,.srt,.vtt,.html,.htm,.rtf,text/*"></label>
+  </div>
+  <p id="file-name" class="file-name"></p>
+  <textarea id="make-text" rows="7" maxlength="200000" placeholder="Paste notes, an article or a speech, or upload a text file"></textarea>
+
+  <div class="count-row">
+    <label for="make-count">Number of cards</label>
+    <select id="make-count"><option value="5">5</option><option value="10" selected>10</option><option value="15">15</option><option value="20">20</option><option value="30">30</option></select>
+  </div>
+  <p id="make-note" class="sheet-note"></p>
+  <p id="make-status" class="sheet-status" role="status"></p>
+  <div class="sheet-acts">
+    <button type="button" id="make-stop" class="btn" hidden>Stop</button>
+    <button type="button" id="make-go" class="btn primary wide" disabled>Make cards</button>
+  </div>
+</section>
 
 <div id="toasts" class="toasts"></div>
 <div id="live" class="sr" aria-live="polite"></div>

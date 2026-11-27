@@ -13,7 +13,7 @@ Skills from the Claude Artifacts session, packaged as a plugin.
 
 | Type | What it makes |
 |---|---|
-| [`types/flashcards`](types/flashcards) | A deck of question-and-answer cards: flip, swipe right for got it, left for again, score, and quiz yourself on the ones you missed. Viewers can paste text and have Claude make a new deck. Built with `artifact-app-builder`. |
+| [`types/flashcards`](types/flashcards) | A deck of question-and-answer cards, mobile first: flip, swipe right for got it, left for again, score, and quiz yourself on the ones you missed. Viewers can paste text or upload a file to make a new deck: "Test me" (Claude writes questions) or "Word for word" (learn a speech in order). Built with `artifact-app-builder`. |
 
 Each type is a `SKILL.md` (how Claude fills an instance), the page and its code under `artifact-type/`, and the instance's content under `project/`.
 

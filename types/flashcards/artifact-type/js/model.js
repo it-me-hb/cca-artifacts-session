@@ -4,7 +4,7 @@
 // cleaner first. A cleaner returns a fresh object with known fields only, or null. It never throws.
 
 export const MAX_FRONT = 200;
-export const MAX_BACK = 400;
+export const MAX_BACK = 1000;
 export const MAX_CARDS = 200;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -65,6 +65,51 @@ export function parseCards(answer) {
     if (out.length >= MAX_CARDS) break;
   }
   return out;
+}
+
+// Verbatim mode, for learning a text word for word (a speech, a script, lines).
+// No model call: the text is cut into n parts in order and kept exactly as written.
+// Front = the cue (the words just before the part); back = the part itself.
+export function splitSentences(src) {
+  const flat = String(src || "").replace(/\r/g, "");
+  const paras = flat.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const out = [];
+  for (const p of paras) {
+    const parts = p.match(/[^.!?…]+(?:[.!?…]+["'”’)\]]*|$)/g) || [p];
+    for (const s of parts) { const t = s.trim(); if (t) out.push(t); }
+  }
+  return out;
+}
+
+export function verbatimCards(src, n) {
+  const sents = splitSentences(src);
+  if (!sents.length) return [];
+  const want = Math.max(1, Math.min(MAX_CARDS, Math.floor(n) || 10));
+  const k = Math.min(want, sents.length);
+  const chunks = [];
+  for (let i = 0; i < k; i++) {
+    const a = Math.floor((i * sents.length) / k), b = Math.floor(((i + 1) * sents.length) / k);
+    let chunk = sents.slice(a, b).join(" ");
+    while (chunk.length > MAX_BACK) {                 // a very long part splits at a word boundary
+      const cut = chunk.lastIndexOf(" ", MAX_BACK) > 0 ? chunk.lastIndexOf(" ", MAX_BACK) : MAX_BACK;
+      chunks.push(chunk.slice(0, cut)); chunk = chunk.slice(cut).trim();
+    }
+    if (chunk) chunks.push(chunk);
+  }
+  const lastWords = (t, w) => { const ws = t.split(" "); return (ws.length > w ? "…" : "") + ws.slice(-w).join(" "); };
+  return chunks.slice(0, MAX_CARDS).map((c, i) => cleanCard({
+    front: i === 0 ? "How does it start? (part 1 of " + chunks.length + ")" : "What comes after “" + lastWords(chunks[i - 1], 8) + "”? (part " + (i + 1) + " of " + chunks.length + ")",
+    back: c,
+  })).filter(Boolean);
+}
+
+// Text from an uploaded file. Plain-text kinds only; HTML loses its tags.
+export const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|srt|vtt|html?|rtf)$/i;
+export function fileText(name, raw) {
+  let t = String(raw || "");
+  if (/\.html?$/i.test(name)) t = t.replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ").replace(/<br\s*\/?>|<\/p>|<\/h\d>|<\/li>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  if (/\.(srt|vtt)$/i.test(name)) t = t.split(/\n/).filter((l) => l.trim() && !/^\d+$/.test(l.trim()) && !/-->/.test(l) && !/^WEBVTT/.test(l)).join("\n");
+  return t.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export function titleFrom(src) {

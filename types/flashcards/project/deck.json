@@ -1,0 +1,16 @@
+{
+  "title": "Artifacts 101",
+  "topic": "The key ideas from tonight's Claude Artifacts session",
+  "cards": [
+    { "front": "What is an artifact, in one line?", "back": "Where the work lives: something Claude makes that you use, edit and share, not something you copy somewhere else." },
+    { "front": "How is an artifact laid out on screen?", "back": "Your conversation on the left, the work on the right, side by side." },
+    { "front": "Who can see a new artifact?", "back": "Only you. It's private until you share it with people, your organisation, or a link." },
+    { "front": "Name the four stages for planning a build with artifacts.", "back": "Scratchpad, formalise, mock, pitch." },
+    { "front": "What does persistent storage let an artifact do?", "back": "Keep data between visits and share it between viewers, like a live poll or an app store." },
+    { "front": "What is \"Claude in Claude\"?", "back": "An artifact that calls Claude itself, so the app can read, write and reason." },
+    { "front": "What do MCP connectors add to an artifact?", "back": "Access to your tools, like Jira, Slack or Drive, from inside the page." },
+    { "front": "What is an artifact type?", "back": "A template: shared code plus instructions, so anyone can make new artifacts of that kind, each with its own content." },
+    { "front": "What do skills give Claude?", "back": "New abilities and know-how, like building a Godot game or packaging an app as a type." },
+    { "front": "When would you reach for Claude Code instead of an artifact?", "back": "For a real codebase: repos, builds, tests and deployment." }
+  ]
+}

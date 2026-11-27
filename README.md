@@ -9,6 +9,14 @@ Skills from the Claude Artifacts session, packaged as a plugin.
 | `artifact-app-builder` | Builds multi-file, multiplayer artifact apps with shared data, presence and Ask Claude, then packages the finished app as a reusable artifact type. |
 | `godot-cli` | Builds, runs, tests and exports Godot 4 games from the command line, with no editor or GPU. Exports a web build packed to play as an artifact. |
 
+## Artifact types
+
+| Type | What it makes |
+|---|---|
+| [`types/flashcards`](types/flashcards) | A deck of question-and-answer cards: flip, swipe right for got it, left for again, score, and quiz yourself on the ones you missed. Viewers can paste text and have Claude make a new deck. Built with `artifact-app-builder`. |
+
+Each type is a `SKILL.md` (how Claude fills an instance), the page and its code under `artifact-type/`, and the instance's content under `project/`.
+
 ## Install
 
 **Claude Code**

@@ -1,0 +1,99 @@
+<title>Flashcards</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* Fallback only: a readable page if a stylesheet fails to load. Keep it ABOVE the stylesheet links. */
+  body { margin: 0; background: #ecf0f1; color: #2c3e50; font: 15px/1.5 system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) body { background: #1b2631; color: #ecf0f1; } }
+  :root[data-theme="dark"] body { background: #1b2631; color: #ecf0f1; }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&family=Inter:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="artifact-type/css/tokens.css">
+<link rel="stylesheet" href="artifact-type/css/app.css">
+
+<div class="app">
+  <header class="top">
+    <div class="head">
+      <h1 id="title">Flashcards</h1>
+      <p id="topic" class="topic" hidden></p>
+    </div>
+    <div class="tools">
+      <div id="deck-pick" class="pick" hidden>
+        <label for="deck-select" class="sr">Deck</label>
+        <select id="deck-select"></select>
+      </div>
+      <button type="button" id="make-open" class="btn" aria-expanded="false" aria-controls="maker" hidden>Make cards from text</button>
+    </div>
+  </header>
+
+  <section id="maker" class="maker" aria-labelledby="maker-h" hidden>
+    <h2 id="maker-h" class="maker-h">Make cards from text</h2>
+    <label for="make-text">Paste notes, an article or an agenda</label>
+    <textarea id="make-text" rows="6" maxlength="40000"></textarea>
+    <div class="maker-row">
+      <label for="make-count">Cards</label>
+      <select id="make-count"><option value="5">5</option><option value="10" selected>10</option><option value="15">15</option></select>
+      <span class="grow"></span>
+      <button type="button" id="make-close" class="btn quiet">Cancel</button>
+      <button type="button" id="make-stop" class="btn" hidden>Stop</button>
+      <button type="button" id="make-go" class="btn primary" disabled>Make cards</button>
+    </div>
+    <p class="maker-note">The text you paste is sent to Claude to write the cards. Your new deck is kept in this browser only.</p>
+    <p id="make-status" class="maker-status" role="status"></p>
+  </section>
+
+  <main>
+    <p id="loading" class="empty">Loading the deck…</p>
+    <p id="empty" class="empty" hidden></p>
+
+    <section id="study" class="study" aria-label="Study" hidden>
+      <div class="meta">
+        <span id="progress"></span>
+        <span id="tally" class="tally"></span>
+      </div>
+      <div class="bar" aria-hidden="true"><div id="bar-fill" class="bar-fill"></div></div>
+
+      <button type="button" id="card" class="card" data-flipped="0">
+        <span class="card-inner">
+          <span class="face face-front"><span class="face-label">Question</span><span id="front-text" class="face-text"></span></span>
+          <span class="face face-back"><span class="face-label">Answer</span><span id="back-text" class="face-text"></span></span>
+        </span>
+      </button>
+
+      <div class="controls">
+        <button type="button" id="again" class="btn big again"><span aria-hidden="true">↺</span> Again</button>
+        <button type="button" id="got" class="btn big got"><span aria-hidden="true">✓</span> Got it</button>
+      </div>
+      <p class="hint">Tap the card to flip it. Swipe right or press → for got it, swipe left or press ← for again.</p>
+      <div class="deck-tools">
+        <button type="button" id="shuffle-top" class="btn quiet">Shuffle</button>
+      </div>
+    </section>
+
+    <section id="done" class="done" aria-labelledby="done-h" hidden>
+      <h2 id="done-h" class="done-h">Deck finished</h2>
+      <p id="done-score" class="done-score"></p>
+      <p id="done-msg" class="done-msg"></p>
+      <div class="done-acts">
+        <button type="button" id="retry-missed" class="btn primary">Quiz me on what I missed</button>
+        <button type="button" id="restart" class="btn">Start over</button>
+        <button type="button" id="shuffle" class="btn">Shuffle and start over</button>
+      </div>
+      <h3 id="missed-h" class="missed-h">To go back over</h3>
+      <ul id="missed-list" class="missed"></ul>
+    </section>
+
+    <div class="deck-tools">
+      <button type="button" id="copy-deck" class="btn quiet" hidden>Copy as deck.json</button>
+      <button type="button" id="delete-deck" class="btn quiet danger-text" hidden>Remove this deck</button>
+    </div>
+  </main>
+</div>
+
+<div id="toasts" class="toasts"></div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div id="bootfail" hidden><p><strong>Flashcards didn't start.</strong> Reload the page.</p></div>
+
+<script>
+  setTimeout(function () { if (!window.__app_boot) { var b = document.getElementById("bootfail"); if (b) b.hidden = false; } }, 4000);
+</script>
+<script type="module" src="artifact-type/js/main.js"></script>

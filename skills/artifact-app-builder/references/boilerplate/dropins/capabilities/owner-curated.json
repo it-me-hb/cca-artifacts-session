@@ -1,0 +1,26 @@
+{
+  "db": {
+    "rules": [
+      {
+        "path": "config",
+        "read": "view",
+        "write": "owner"
+      },
+      {
+        "path": "pages",
+        "read": "view",
+        "write": "admin"
+      },
+      {
+        "path": "comments",
+        "read": "view",
+        "write": "interact"
+      }
+    ]
+  },
+  "user": {
+    "scopes": [
+      "profile"
+    ]
+  }
+}

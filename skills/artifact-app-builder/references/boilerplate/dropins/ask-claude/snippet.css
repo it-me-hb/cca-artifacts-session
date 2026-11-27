@@ -1,0 +1,8 @@
+/* ask-claude/snippet.css — append to css/app.css. Tokens only; no hex values. */
+.assist { margin-top: 24px; }
+.assist-panel { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); }
+.assist-note, .assist-scope { margin: 0; font-size: 13px; color: var(--ink-3); }
+.assist-scope:empty { display: none; }
+.assist-out { margin: 12px 0; min-height: 3em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assist-out.err { color: var(--danger); }
+.assist-acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }

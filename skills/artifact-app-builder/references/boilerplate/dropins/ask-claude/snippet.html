@@ -1,0 +1,16 @@
+<!-- ask-claude/snippet.html — paste inside <main>, wherever the summary should appear.
+     Both the button and the panel start hidden: assist.js shows the button only when the viewer can use Claude.
+     Keep every id; assist.js looks them up by name. -->
+<div class="assist">
+  <button type="button" id="assist-btn" class="btn" aria-controls="assist-panel" aria-expanded="false" hidden>Ask Claude for a summary</button>
+  <section id="assist-panel" class="assist-panel" aria-label="Summary from Claude" aria-busy="false" hidden>
+    <p id="assist-note" class="assist-note"></p>
+    <p id="assist-scope" class="assist-scope"></p>
+    <div id="assist-out" class="assist-out" role="status" aria-live="polite"></div>
+    <div class="assist-acts">
+      <button type="button" id="assist-stop" class="btn" hidden>Stop</button>
+      <button type="button" id="assist-again" class="btn" hidden>Try again</button>
+      <button type="button" id="assist-close" class="btn quiet">Close</button>
+    </div>
+  </section>
+</div>

@@ -1,0 +1,63 @@
+<title>Shortlist</title>
+<style>
+  /* Fallback only: a readable page if a stylesheet fails to load. Keep it ABOVE the stylesheet links. */
+  body { margin: 0; background: #ecf0f1; color: #2c3e50; font: 15px/1.5 system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) body { background: #1b2631; color: #ecf0f1; } }
+  :root[data-theme="dark"] body { background: #1b2631; color: #ecf0f1; }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&family=Inter:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/app.css">
+
+<div class="app">
+  <header class="top">
+    <h1>Shortlist</h1>
+    <div id="here" class="here" role="group" aria-label="Here now" hidden></div>
+    <button type="button" id="status" class="status" data-st="boot" aria-live="polite" disabled>Starting…</button>
+  </header>
+
+  <main>
+    <form id="add-form" class="add" autocomplete="off">
+      <label for="add-input" class="sr">Add an item</label>
+      <input id="add-input" type="text" maxlength="200" placeholder="Add an item" enterkeyhint="done">
+      <button type="submit" id="add-btn" class="btn primary">Add</button>
+    </form>
+    <p id="readonly-note" class="note" hidden></p>
+
+    <div class="bar">
+      <label class="check"><input type="checkbox" id="hide-done"> Hide done</label>
+      <span id="count" class="grow"></span>
+      <button type="button" id="clear-done" class="btn quiet" hidden>Clear done</button>
+    </div>
+
+    <ul id="list" class="list" aria-label="Items"></ul>
+    <p id="loading" class="empty">Loading the list…</p>
+    <p id="empty" class="empty" hidden></p>
+
+    <div class="export">
+      <button type="button" id="export-btn" class="btn">Copy as CSV</button>
+      <button type="button" id="copy-btn" class="btn quiet" hidden>Copy instead</button>
+      <span id="export-msg" class="export-msg" role="status"></span>
+    </div>
+  </main>
+</div>
+
+<div id="dlg-scrim" class="scrim" hidden></div>
+<div id="dlg-confirm" class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="confirm-h" aria-describedby="confirm-text" hidden>
+  <h2 id="confirm-h" class="dlg-h"></h2>
+  <p id="confirm-text" class="muted"></p>
+  <div class="dlg-acts">
+    <button type="button" id="confirm-no" class="btn">Keep them</button>
+    <button type="button" id="confirm-yes" class="btn danger">Delete</button>
+  </div>
+</div>
+
+<div id="toasts" class="toasts"></div>
+<div id="live" class="sr" aria-live="polite"></div>
+<div id="bootfail" hidden><p><strong>Shortlist didn't start.</strong> Reload the page.</p></div>
+
+<script>
+  // If js/main.js (or anything it imports) failed to load, say so instead of showing a dead page.
+  setTimeout(function () { if (!window.__app_boot) { var b = document.getElementById("bootfail"); if (b) b.hidden = false; } }, 4000);
+</script>
+<script type="module" src="js/main.js"></script>

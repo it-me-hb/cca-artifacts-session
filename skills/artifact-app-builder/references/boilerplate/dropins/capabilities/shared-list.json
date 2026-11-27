@@ -1,0 +1,9 @@
+{
+  "db": {},
+  "room": {},
+  "user": {
+    "scopes": [
+      "profile"
+    ]
+  }
+}

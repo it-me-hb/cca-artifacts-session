@@ -1,0 +1,11 @@
+{
+  "db": {
+    "rules": [
+      { "path": "votes", "read": "view", "write": "owner" },
+      { "path": "votes/{self}", "write": "interact" }
+    ]
+  },
+  "room": {},
+  "user": { "scopes": ["profile"] },
+  "downloads": true
+}

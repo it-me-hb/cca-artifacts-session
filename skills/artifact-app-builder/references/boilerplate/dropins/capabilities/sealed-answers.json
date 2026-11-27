@@ -1,0 +1,27 @@
+{
+  "db": {
+    "rules": [
+      {
+        "path": "survey",
+        "read": "view",
+        "write": "owner"
+      },
+      {
+        "path": "answers",
+        "read": "owner",
+        "write": "owner"
+      },
+      {
+        "path": "answers/{self}",
+        "read": "interact",
+        "write": "interact"
+      }
+    ]
+  },
+  "user": {
+    "scopes": [
+      "profile"
+    ]
+  },
+  "downloads": true
+}

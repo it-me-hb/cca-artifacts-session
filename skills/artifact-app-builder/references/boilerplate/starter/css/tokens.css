@@ -1,0 +1,81 @@
+/* tokens.css — every colour, radius, shadow and font lives here. app.css uses tokens only.
+ *
+ * CRITICAL: a theme has THREE states and all three must be written out.
+ *   1. :root                                   light (the default)
+ *   2. @media dark + :root:not([data-theme="light"])   the viewer's system is dark and they have not forced light
+ *   3. :root[data-theme="dark"]                the viewer forced dark
+ * Blocks 2 and 3 hold the same values. If you change one, change the other (validate_page.py checks).
+ * Flat UI palette: flat fills, no gradients, a hairline drop instead of a blur shadow, slightly rounded corners. REPLACE the palette when you copy this. Keep the token names, so app.css keeps working.
+ */
+:root {
+  color-scheme: light;          /* native checkboxes, scrollbars and inputs follow the theme */
+  --ground: #ecf0f1;
+  --surface: #fbfcfc;
+  --sunken: #e1e7ea;
+  --ink: #2c3e50;
+  --ink-2: #45596c;
+  --ink-3: #536271;
+  --line: #d5dde2;
+  --line-strong: #a9b7c0;
+  --accent: #2471a3;
+  --accent-ink: #ffffff;
+  --accent-soft: #d6eaf8;
+  --warn: #935116;
+  --warn-soft: #fdebd0;
+  --danger: #b03a2e;
+  --danger-soft: #fadbd8;
+  --ok: #1d7a45;
+  --scrim: rgba(28, 40, 51, .45);
+  --shadow: 0 2px 0 rgba(44, 62, 80, .12);
+  --r-s: 6px;
+  --r-m: 10px;
+  --r-l: 14px;
+  --f-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-display: "Poppins", "Inter", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --ground: #1b2631;
+    --surface: #22303c;
+    --sunken: #151e27;
+    --ink: #ecf0f1;
+    --ink-2: #bdc7ce;
+    --ink-3: #97a5b0;
+    --line: #2f3e4b;
+    --line-strong: #4a5e6e;
+    --accent: #5dade2;
+    --accent-ink: #0b1d2b;
+    --accent-soft: #1a3347;
+    --warn: #f5b041;
+    --warn-soft: #3a2a0c;
+    --danger: #f1948a;
+    --danger-soft: #3b1b18;
+    --ok: #58d68d;
+    --scrim: rgba(0, 0, 0, .55);
+    --shadow: 0 2px 0 rgba(0, 0, 0, .35);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #1b2631;
+  --surface: #22303c;
+  --sunken: #151e27;
+  --ink: #ecf0f1;
+  --ink-2: #bdc7ce;
+  --ink-3: #97a5b0;
+  --line: #2f3e4b;
+  --line-strong: #4a5e6e;
+  --accent: #5dade2;
+  --accent-ink: #0b1d2b;
+  --accent-soft: #1a3347;
+  --warn: #f5b041;
+  --warn-soft: #3a2a0c;
+  --danger: #f1948a;
+  --danger-soft: #3b1b18;
+  --ok: #58d68d;
+  --scrim: rgba(0, 0, 0, .55);
+  --shadow: 0 2px 0 rgba(0, 0, 0, .35);
+}

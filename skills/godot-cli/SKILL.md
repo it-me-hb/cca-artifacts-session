@@ -117,6 +117,24 @@ Run `gdcli webtest DIR` before publishing when Chrome is available; it confirms 
 - The harness lives at `addons/gdcli/harness.gd` and is registered as the `GdcliHarness` autoload. It does nothing unless `gdcli run` starts the game, so leave it in shipped builds. Working files go in `.gdcli/` inside the project, which Godot ignores.
 - Imported assets (images, audio, models) need the import pass, which `check`, `run` and `export` do automatically.
 
+## Touch controls and camera for 3D on phones
+
+A third-person or first-person game on a phone usually has three fingers down at once: a move stick, a fire button, and a look drag. The player reported one symptom ("the camera wigs out when I move, shoot and aim together"), and all of these needed fixing:
+
+- **Track fingers by position, not by `event.index`.** In web builds a finger's index can be handed to a different finger when another finger lifts, lands, or moves hard. A stick-thumb drag then gets read as the look finger, so the camera snaps across the screen and back. Keep a map of role -> last position (`stick`, `look`, `fire`, ...). On press, assign the role from where the finger landed (button rect, left zone, right zone). On drag and release, match the event to the nearest known role within about 200 px. Ignore events that match nothing.
+- **Compute look deltas yourself and clamp them.** Use `event.position - last_position` for that role instead of `InputEventScreenDrag.relative`, and `limit_length()` each step (about 70 px at 720p). One glitched event can then never spin the camera.
+- **Let only one finger turn the camera.** If the fire button also works as an aim pad (slide your thumb on it to aim), apply that only when no dedicated look finger is down, and ignore movement under about 2 px of jitter.
+- **Make the stick follow the thumb.** When the thumb runs past the ring, drag the stick's centre along behind it, instead of letting the vector flip as the thumb wanders.
+
+These camera problems look the same but are not touch-specific:
+
+- **Shake that adds up from repeated small sources.** Footsteps plus gunfire, each adding a little trauma with a slow fixed decay, climb to maximum shake while running and firing. Use a fast decay that scales with trauma (for example `trauma -= dt * (0.9 + trauma * 3.0)`), keep per-shot and per-step amounts tiny, and save big shake for explosions and landings.
+- **Mixed update rates.** If the player moves in `_physics_process` (60 Hz) but the camera updates in `_process` (the display rate, often 90-120 Hz on phones), the character steps while the camera glides, and the view judders or looks doubled. Move the player and camera together in `_process` (clamp `delta`), give the camera a higher `process_priority` so it runs after the player, and don't let the camera lag behind the target sideways.
+
+Godot emulates a mouse from touch index 0 by default. Keep that on so `Button` taps work in menus, but ignore mouse motion and clicks for gameplay while in touch mode, and skip pointer-lock requests. On desktop inside an artifact frame, pointer lock may be refused. Then aim at the cursor's screen position (draw the reticle there and hide the system cursor) and turn the camera only near the screen edges. Never show a cursor and a separate centre crosshair at the same time.
+
+Testing: plan inputs take an `index` on `touch` and `drag`, for example `{"frame": 10, "type": "drag", "index": 1, "x": 900, "y": 500, "dx": 4, "dy": 0}`. Simulate a stick circling past its ring and a held fire thumb sliding, and inject a fake index swap (a stick-position drag sent with the other finger's index). Then assert in `gdcli_state()` that camera yaw changes smoothly and fire stays held. The headless window may not match the project size (one run was 1280x1280), so compute button positions from the canvas size, not from hard-coded coordinates.
+
 ## When something fails
 
 - `ok: false` with `errors`: fix the first error first; later ones are often consequences. `at` gives `file:line`.

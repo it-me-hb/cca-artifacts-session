@@ -1,6 +1,6 @@
 {
   "name": "cca-artifacts-session",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Skills from the Claude Artifacts session: build multiplayer artifact apps, package them as artifact types, and build Godot games.",
   "author": { "name": "Harley" },
   "repository": "https://github.com/it-me-hb/cca-artifacts-session",
